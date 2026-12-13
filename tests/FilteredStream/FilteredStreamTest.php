@@ -9,6 +9,7 @@ use React\Promise\PromiseInterface;
 use Spatie\TwitterLabs\Client;
 use Spatie\TwitterLabs\FilteredStream\FilteredStream;
 use Spatie\TwitterLabs\FilteredStream\Responses\Rules\AddRulesResponse;
+use Spatie\TwitterLabs\FilteredStream\Responses\Tweet\Tweet;
 use Spatie\TwitterLabs\FilteredStream\Responses\Rules\DeleteRulesResponse;
 use Spatie\TwitterLabs\FilteredStream\Responses\Rules\ListRulesResponse;
 use Spatie\TwitterLabs\FilteredStream\Rule;
@@ -187,5 +188,65 @@ class FilteredStreamTest extends TestCase
         $filteredStream = new FilteredStream($client, $loop);
 
         $this->assertInstanceOf(PromiseInterface::class, $filteredStream->asyncDeleteRules(1, 2, 3));
+    }
+
+    /** @test */
+    public function it_processes_frames_split_across_chunks()
+    {
+        $loop = Factory::create();
+
+        $client = Mockery::mock(Client::class);
+
+        $filteredStream = new class($client, $loop) extends FilteredStream {
+            public function handleStreamData(string $data): void
+            {
+                $this->processStreamData($data);
+            }
+        };
+
+        $tweets = [];
+
+        $filteredStream->onTweet(function (Tweet $tweet) use (&$tweets) {
+            $tweets[] = $tweet;
+        });
+
+        $frame = json_encode([
+            'data' => ['id' => '1', 'created_at' => '2020-01-01T00:00:00.000Z', 'text' => 'hello', 'author_id' => '2'],
+            'matching_rules' => [['id' => '3', 'tag' => 'tag']],
+            'includes' => [],
+        ]);
+
+        $filteredStream->handleStreamData(substr($frame, 0, 10));
+        $filteredStream->handleStreamData(substr($frame, 10)."\n");
+
+        $this->assertCount(1, $tweets);
+        $this->assertEquals('hello', $tweets[0]->text);
+    }
+
+    /** @test */
+    public function it_skips_frames_without_the_expected_keys()
+    {
+        $loop = Factory::create();
+
+        $client = Mockery::mock(Client::class);
+
+        $filteredStream = new class($client, $loop) extends FilteredStream {
+            public function handleStreamData(string $data): void
+            {
+                $this->processStreamData($data);
+            }
+        };
+
+        $tweets = [];
+
+        $filteredStream->onTweet(function (Tweet $tweet) use (&$tweets) {
+            $tweets[] = $tweet;
+        });
+
+        $filteredStream->handleStreamData('{"errors":[{"detail":"You sampled too much."}]}'."\n");
+        $filteredStream->handleStreamData('this line is not json at all'."\n");
+        $filteredStream->handleStreamData('{"data": {}, "matching_rules": [], "includes": {}}'."\n");
+
+        $this->assertCount(0, $tweets);
     }
 }

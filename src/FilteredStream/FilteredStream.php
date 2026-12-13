@@ -27,6 +27,9 @@ class FilteredStream
     /** @var \React\EventLoop\LoopInterface */
     protected LoopInterface $loop;
 
+    /** Bytes of a frame that was not newline-terminated yet when the last chunk ended. */
+    protected string $buffer = '';
+
     public function __construct(Client $client, LoopInterface $loop)
     {
         $this->client = $client;
@@ -190,24 +193,44 @@ class FilteredStream
             return;
         }
 
-        $chunks = explode("\n", $data);
-        $chunks = array_map(fn (string $chunk) => trim($chunk), $chunks);
-        $chunks = array_filter($chunks);
+        $this->buffer .= $data;
 
-        foreach ($chunks as $chunk) {
-            try {
-                $data = json_decode($chunk, $assoc = true, $depth = 512, JSON_THROW_ON_ERROR);
+        while (($newlinePosition = strpos($this->buffer, "\n")) !== false) {
+            $line = trim(substr($this->buffer, 0, $newlinePosition));
 
-                $tweet = new Tweet(array_merge(
-                    $data['data'],
-                    ['matching_rules' => $data['matching_rules']],
-                    ['includes' => $data['includes']],
-                ));
+            $this->buffer = substr($this->buffer, $newlinePosition + 1);
 
-                ($this->onTweet)($tweet);
-            } catch (JsonException $jsonException) {
+            if ($line === '') {
+                continue;
             }
+
+            $this->processStreamLine($line);
         }
+    }
+
+    protected function processStreamLine(string $line): void
+    {
+        try {
+            $tweetData = json_decode($line, $assoc = true, $depth = 512, JSON_THROW_ON_ERROR);
+        } catch (JsonException $jsonException) {
+            return;
+        }
+
+        if (! isset($tweetData['data'], $tweetData['matching_rules'], $tweetData['includes'])) {
+            return;
+        }
+
+        try {
+            $tweet = new Tweet(array_merge(
+                $tweetData['data'],
+                ['matching_rules' => $tweetData['matching_rules']],
+                ['includes' => $tweetData['includes']],
+            ));
+        } catch (Throwable $exception) {
+            return;
+        }
+
+        ($this->onTweet)($tweet);
     }
 
     /**
