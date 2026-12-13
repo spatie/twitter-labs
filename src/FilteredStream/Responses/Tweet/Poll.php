@@ -10,7 +10,7 @@ class Poll extends FlexibleDataTransferObject
 
     public Options $options;
 
-    public int $end_datetime;
+    public string $end_datetime;
 
-    public string $duration_minutes;
+    public int $duration_minutes;
 }
